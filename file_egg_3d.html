@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>3D Egg — Three.js</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #efe6d8;
+    overflow: hidden;
+    font-family: system-ui, sans-serif;
+  }
+  #hint {
+    position: fixed;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 14px;
+    color: #6b5a3c;
+    background: rgba(255,255,255,0.6);
+    padding: 6px 14px;
+    border-radius: 20px;
+    pointer-events: none;
+  }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+
+<div id="hint">drag to rotate · scroll to zoom</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+
+// ---------- Scene, camera, renderer ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xefe6d8);
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.position.set(0, 0.5, 6);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+// ---------- Lighting ----------
+const ambient = new THREE.AmbientLight(0xffffff, 0.45);
+scene.add(ambient);
+
+const keyLight = new THREE.DirectionalLight(0xfff2d9, 1.1);
+keyLight.position.set(4, 5, 4);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+scene.add(keyLight);
+
+const fillLight = new THREE.DirectionalLight(0xcfe0ff, 0.35);
+fillLight.position.set(-4, 2, -3);
+scene.add(fillLight);
+
+// ---------- Ground (to catch the shadow) ----------
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(40, 40),
+  new THREE.ShadowMaterial({ opacity: 0.28 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -2.05;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// ---------- Build the egg profile from the SAME parametric formula ----------
+// x(t) = a * sin(t) * (1 - k * cos(t))   <- radius at this height
+// y(t) = -b * cos(t)                     <- height
+// We only need t from 0 to PI: that traces the right-hand profile
+// (radius vs. height) which LatheGeometry then spins 360 degrees.
+function buildEggProfile(a, b, k, steps = 64) {
+  const points = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = (i / steps) * Math.PI;
+    const radius = a * Math.sin(t) * (1 - k * Math.cos(t));
+    const height = -b * Math.cos(t);
+    points.push(new THREE.Vector2(radius, height));
+  }
+  return points;
+}
+
+// Adjust these to change the egg's shape — same params as the 2D version
+const a = 1.0;    // width
+const b = 1.5;    // height
+const k = 0.32;   // asymmetry / "eggy-ness"
+
+const profile = buildEggProfile(a, b, k, 80);
+const geometry = new THREE.LatheGeometry(profile, 64);
+geometry.computeVertexNormals();
+
+// ---------- Procedural crochet texture ----------
+// LatheGeometry's UVs: u wraps around the egg (one full lap = 0 to 1),
+// v runs bottom to top. We lay a grid of "rounds" (rows, along v) and
+// "stitches" (columns, along u) over that grid, drawing a V shape for
+// each stitch — the classic look of a row of single crochet stitches.
+// Alternating rows are offset by half a stitch, like real crochet rounds.
+
+const yarnColor = { h: 350, s: 55, l: 72 };  // dusty pink — change freely
+const cols = 26;   // stitches per round (around the egg)
+const rows = 34;   // number of rounds (bottom to top)
+
+function hsl(h, s, l) { return `hsl(${h}, ${s}%, ${l}%)`; }
+
+function drawStitchGrid(ctx, width, height, drawStitch) {
+  const cellW = width / cols;
+  const cellH = height / rows;
+  for (let r = 0; r <= rows; r++) {
+    const offsetX = (r % 2) * cellW * 0.5;
+    for (let c = -1; c <= cols; c++) {
+      const cx = c * cellW + offsetX + cellW / 2;
+      const cy = r * cellH + cellH / 2;
+      drawStitch(ctx, cx, cy, cellW, cellH);
+    }
+  }
+}
+
+function createCrochetColorTexture(width = 1024, height = 1024) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+
+  // base yarn color
+  ctx.fillStyle = hsl(yarnColor.h, yarnColor.s, yarnColor.l);
+  ctx.fillRect(0, 0, width, height);
+
+  // faint fiber noise so it doesn't look flat/plastic
+  for (let i = 0; i < 3000; i++) {
+    const x = Math.random() * width, y = Math.random() * height;
+    ctx.fillStyle = hsl(yarnColor.h, yarnColor.s, yarnColor.l + (Math.random() * 10 - 5));
+    ctx.globalAlpha = 0.15;
+    ctx.fillRect(x, y, 1.5, 1.5);
+  }
+  ctx.globalAlpha = 1;
+
+  drawStitchGrid(ctx, width, height, (ctx, cx, cy, cw, ch) => {
+    // slight per-stitch color variation, like real hand-dyed yarn
+    const l = yarnColor.l - 14 + (Math.random() * 6 - 3);
+    const s = yarnColor.s + (Math.random() * 8 - 4);
+    ctx.strokeStyle = hsl(yarnColor.h, s, l);
+    ctx.lineWidth = cw * 0.22;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const topY = cy - ch * 0.4;
+    const botY = cy + ch * 0.4;
+    ctx.beginPath();
+    ctx.moveTo(cx - cw * 0.3, topY);
+    ctx.lineTo(cx, botY);
+    ctx.lineTo(cx + cw * 0.3, topY);
+    ctx.stroke();
+
+    // small highlight along one side of the stitch for extra dimension
+    ctx.strokeStyle = hsl(yarnColor.h, s, Math.min(l + 22, 92));
+    ctx.lineWidth = cw * 0.06;
+    ctx.beginPath();
+    ctx.moveTo(cx - cw * 0.28, topY + 1);
+    ctx.lineTo(cx - 2, botY - 2);
+    ctx.stroke();
+  });
+
+  return canvas;
+}
+
+// This grayscale "height" image is the raw material for the normal map:
+// brighter = raised (yarn loop surface), darker = recessed (groove).
+function createCrochetHeightTexture(width = 1024, height = 1024) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, width, height);
+
+  drawStitchGrid(ctx, width, height, (ctx, cx, cy, cw, ch) => {
+    const topY = cy - ch * 0.4;
+    const botY = cy + ch * 0.4;
+
+    // raised loop: light where light would hit the yarn's curve, dark in the groove
+    ctx.strokeStyle = '#c8c8c8';
+    ctx.lineWidth = cw * 0.22;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - cw * 0.3, topY);
+    ctx.lineTo(cx, botY);
+    ctx.lineTo(cx + cw * 0.3, topY);
+    ctx.stroke();
+
+    // dark groove beside each stitch (where two loops meet)
+    ctx.strokeStyle = '#3a3a3a';
+    ctx.lineWidth = cw * 0.07;
+    ctx.beginPath();
+    ctx.moveTo(cx + cw * 0.34, topY);
+    ctx.lineTo(cx + cw * 0.04, botY);
+    ctx.stroke();
+  });
+
+  return canvas;
+}
+
+// ---------- Convert the height image into a real normal map ----------
+// A normal map encodes, per pixel, which direction the surface "tilts"
+// using color: red = left/right tilt, green = up/down tilt, blue = mostly
+// straight up. We get the tilt by comparing each pixel's height to its
+// neighbors (steeper height change = steeper tilt) — this is the same
+// idea as a topographic map's slope, just done per pixel.
+function heightToNormalMap(heightCanvas, strength = 2.2) {
+  const w = heightCanvas.width, h = heightCanvas.height;
+  const src = heightCanvas.getContext('2d').getImageData(0, 0, w, h).data;
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const octx = out.getContext('2d');
+  const img = octx.createImageData(w, h);
+
+  const heightAt = (x, y) => {
+    const xi = ((x % w) + w) % w;       // wrap horizontally (egg wraps around)
+    const yi = Math.max(0, Math.min(h - 1, y)); // clamp vertically (top/bottom poles)
+    return src[(yi * w + xi) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const left = heightAt(x - 1, y);
+      const right = heightAt(x + 1, y);
+      const up = heightAt(x, y - 1);
+      const down = heightAt(x, y + 1);
+
+      const dx = (right - left) * strength;
+      const dy = (down - up) * strength;
+
+      // normal = normalize(-dx, -dy, 1)
+      const len = Math.sqrt(dx * dx + dy * dy + 1);
+      const nx = -dx / len, ny = -dy / len, nz = 1 / len;
+
+      const i = (y * w + x) * 4;
+      img.data[i]     = (nx * 0.5 + 0.5) * 255;
+      img.data[i + 1] = (ny * 0.5 + 0.5) * 255;
+      img.data[i + 2] = (nz * 0.5 + 0.5) * 255;
+      img.data[i + 3] = 255;
+    }
+  }
+  octx.putImageData(img, 0, 0);
+  return out;
+}
+
+const colorTexture = new THREE.CanvasTexture(createCrochetColorTexture());
+colorTexture.wrapS = THREE.RepeatWrapping;
+colorTexture.wrapT = THREE.ClampToEdgeWrapping;
+
+const heightCanvas = createCrochetHeightTexture();
+const normalTexture = new THREE.CanvasTexture(heightToNormalMap(heightCanvas, 2.2));
+normalTexture.wrapS = THREE.RepeatWrapping;
+normalTexture.wrapT = THREE.ClampToEdgeWrapping;
+
+const material = new THREE.MeshStandardMaterial({
+  map: colorTexture,
+  normalMap: normalTexture,
+  normalScale: new THREE.Vector2(1.4, 1.4),
+  roughness: 0.9,
+  metalness: 0.0,
+});
+
+const egg = new THREE.Mesh(geometry, material);
+egg.castShadow = true;
+egg.receiveShadow = true;
+scene.add(egg);
+
+// ---------- Mouse drag rotation ----------
+let isDragging = false;
+let prevX = 0, prevY = 0;
+let rotY = 0, rotX = 0.15;
+let autoRotate = true;
+
+function onDown(e) {
+  isDragging = true;
+  autoRotate = false;
+  const p = e.touches ? e.touches[0] : e;
+  prevX = p.clientX;
+  prevY = p.clientY;
+}
+function onMove(e) {
+  if (!isDragging) return;
+  const p = e.touches ? e.touches[0] : e;
+  const dx = p.clientX - prevX;
+  const dy = p.clientY - prevY;
+  prevX = p.clientX;
+  prevY = p.clientY;
+  rotY += dx * 0.008;
+  rotX += dy * 0.008;
+  rotX = Math.max(-1.1, Math.min(1.1, rotX));
+}
+function onUp() { isDragging = false; }
+
+renderer.domElement.addEventListener('mousedown', onDown);
+window.addEventListener('mousemove', onMove);
+window.addEventListener('mouseup', onUp);
+renderer.domElement.addEventListener('touchstart', onDown, { passive: true });
+window.addEventListener('touchmove', onMove, { passive: true });
+window.addEventListener('touchend', onUp);
+
+// scroll to zoom
+renderer.domElement.addEventListener('wheel', (e) => {
+  camera.position.z += e.deltaY * 0.003;
+  camera.position.z = Math.max(3, Math.min(12, camera.position.z));
+}, { passive: true });
+
+// ---------- Animate ----------
+function animate() {
+  requestAnimationFrame(animate);
+
+  if (autoRotate) rotY += 0.004;
+
+  egg.rotation.y = rotY;
+  egg.rotation.x = rotX;
+
+  renderer.render(scene, camera);
+}
+animate();
+
+// ---------- Resize ----------
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+</script>
+</body>
+</html>
