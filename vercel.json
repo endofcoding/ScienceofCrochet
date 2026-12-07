@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/file_egg_3d.html"
+    }
+  ]
+}
